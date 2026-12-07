@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Launch Gazebo Harmonic simulation with TurtleBot3, ros_gz_bridge, and ground-truth pose."""
+
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import (
+    AppendEnvironmentVariable,
+    DeclareLaunchArgument,
+    IncludeLaunchDescription,
+    OpaqueFunction,
+)
+from launch.conditions import UnlessCondition
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
+from launch_ros.actions import Node
+
+
+def _launch_setup(context, *args, **kwargs):
+    pkg_bringup = get_package_share_directory('ig_slam_bringup')
+    pkg_tb3_gz = get_package_share_directory('turtlebot3_gazebo')
+    pkg_ros_gz = get_package_share_directory('ros_gz_sim')
+
+    tb3_model = 'waffle_pi'
+    os.environ['TURTLEBOT3_MODEL'] = tb3_model
+
+    world_arg = LaunchConfiguration('world').perform(context)
+    world_presets = {
+        'house': os.path.join(pkg_bringup, 'worlds', 'turtlebot3_house.world'),
+        'world': os.path.join(pkg_bringup, 'worlds', 'turtlebot3_world.world'),
+    }
+    world_path = world_presets.get(world_arg, world_arg)
+
+    headless = LaunchConfiguration('headless')
+    use_sim_time = LaunchConfiguration('use_sim_time')
+    x_pose = LaunchConfiguration('x_pose')
+    y_pose = LaunchConfiguration('y_pose')
+    yaw = LaunchConfiguration('yaw')
+
+    model_sdf_path = os.path.join(pkg_tb3_gz, 'models', 'turtlebot3_waffle_pi', 'model.sdf')
+    bridge_config_path = os.path.join(pkg_bringup, 'config', 'bridge_waffle_pi.yaml')
+
+    set_gz_resource_path = AppendEnvironmentVariable(
+        'GZ_SIM_RESOURCE_PATH',
+        os.path.join(pkg_tb3_gz, 'models'),
+    )
+
+    headless_flag = LaunchConfiguration('headless').perform(context).lower() == 'true'
+    gzserver_args = (
+        f'-r -s --headless-rendering -v2 {world_path}'
+        if headless_flag
+        else f'-r -s -v2 {world_path}'
+    )
+
+    gzserver = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(pkg_ros_gz, 'launch', 'gz_sim.launch.py')
+        ),
+        launch_arguments={
+            'gz_args': gzserver_args,
+            'on_exit_shutdown': 'true',
+        }.items(),
+    )
+
+    gzclient = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(pkg_ros_gz, 'launch', 'gz_sim.launch.py')
+        ),
+        condition=UnlessCondition(headless),
+        launch_arguments={
+            'gz_args': '-g -v2',
+            'on_exit_shutdown': 'true',
+        }.items(),
+    )
+
+    robot_state_publisher = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(pkg_tb3_gz, 'launch', 'robot_state_publisher.launch.py')
+        ),
+        launch_arguments={'use_sim_time': use_sim_time}.items(),
+    )
+
+    spawn_robot = Node(
+        package='ros_gz_sim',
+        executable='create',
+        arguments=[
+            '-name', tb3_model,
+            '-file', model_sdf_path,
+            '-x', x_pose,
+            '-y', y_pose,
+            '-z', '0.01',
+            '-Y', yaw,
+        ],
+        output='screen',
+    )
+
+    gz_bridge = Node(
+        package='ros_gz_bridge',
+        executable='parameter_bridge',
+        arguments=[
+            '--ros-args',
+            '-p', f'config_file:={bridge_config_path}',
+        ],
+        output='screen',
+    )
+
+    ground_truth_node = Node(
+        package='ig_slam_bringup',
+        executable='ground_truth_pose_node',
+        name='ground_truth_pose_node',
+        parameters=[
+            {
+                'use_sim_time': use_sim_time,
+                'robot_name': tb3_model,
+                'input_topic': '/gazebo/dynamic_poses',
+            }
+        ],
+        output='screen',
+    )
+
+    image_bridge = Node(
+        package='ros_gz_image',
+        executable='image_bridge',
+        arguments=['/camera/image_raw'],
+        output='screen',
+    )
+
+    return [
+        set_gz_resource_path,
+        gzserver,
+        gzclient,
+        robot_state_publisher,
+        spawn_robot,
+        gz_bridge,
+        image_bridge,
+        ground_truth_node,
+    ]
+
+
+def generate_launch_description():
+    return LaunchDescription([
+        DeclareLaunchArgument(
+            'world',
+            default_value='house',
+            description='Simulation world preset ("house", "world") or absolute path to a .world file.',
+        ),
+        DeclareLaunchArgument(
+            'headless',
+            default_value='false',
+            description='Run Gazebo server without GUI client when true.',
+        ),
+        DeclareLaunchArgument(
+            'use_sim_time',
+            default_value='true',
+            description='Use Gazebo simulation clock.',
+        ),
+        DeclareLaunchArgument(
+            'x_pose',
+            default_value='-2.0',
+            description='Initial robot X position in Gazebo world frame.',
+        ),
+        DeclareLaunchArgument(
+            'y_pose',
+            default_value='-0.5',
+            description='Initial robot Y position in Gazebo world frame.',
+        ),
+        DeclareLaunchArgument(
+            'yaw',
+            default_value='0.0',
+            description='Initial robot yaw orientation (radians) in Gazebo world frame.',
+        ),
+        OpaqueFunction(function=_launch_setup),
+    ])
