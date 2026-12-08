@@ -15,6 +15,10 @@ import sys
 import time
 from typing import Optional, Tuple
 
+import re
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseStamped
 from lifecycle_msgs.msg import State
@@ -44,6 +48,10 @@ class BaseStackVerifier(Node):
         self.map_msg: Optional[OccupancyGrid] = None
         self.gt_pose_msg: Optional[PoseStamped] = None
         self.gt_dist: Optional[float] = None
+
+        self.robot_name = 'waffle_pi'
+        self.gt_position_tolerance = 0.005  # meters
+        self.gt_angle_tolerance = 0.5       # degrees
 
         sensor_qos = QoSProfile(
             depth=5,
@@ -107,6 +115,159 @@ class BaseStackVerifier(Node):
             return (tf.transform.translation.x, tf.transform.translation.y)
         except Exception:
             return None
+
+    def get_gazebo_pose(self):
+        """Query the robot pose directly from Gazebo."""
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            for attempt in range(3):
+                future = executor.submit(
+                    subprocess.run,
+                    ['gz', 'model', '-m', self.robot_name, '--pose'],
+                    capture_output=True,
+                    text=True,
+                    timeout=15.0,
+                    check=True,
+                )
+
+                while not future.done() and rclpy.ok():
+                    rclpy.spin_once(self, timeout_sec=0.1)
+
+                try:
+                    result = future.result()
+
+                    match = re.search(
+                        r'Pose\s*\[ XYZ \(m\) \]\s*'
+                        r'\[ RPY \(rad\) \]:\s*'
+                        r'\[([^\]]+)\]\s*'
+                        r'\[([^\]]+)\]',
+                        result.stdout,
+                    )
+
+                    if match is None:
+                        raise ValueError('Could not parse Gazebo pose')
+
+                    position = tuple(map(float, match.group(1).split()))
+                    orientation = tuple(map(float, match.group(2).split()))
+
+                    if len(position) != 3 or len(orientation) != 3:
+                        raise ValueError('Invalid Gazebo pose dimensions')
+
+                    if not np.all(np.isfinite(position + orientation)):
+                        raise ValueError('Non-finite Gazebo pose')
+
+                    return position, orientation
+
+                except (subprocess.SubprocessError, OSError, ValueError) as exc:
+                    self.get_logger().warning(
+                        f'Gazebo pose query attempt {attempt + 1}/3 failed: {exc}'
+                    )
+
+        return None
+
+    @staticmethod
+    def angular_error_deg(a: float, b: float) -> float:
+        """Return the shortest angular difference in degrees."""
+        delta = a - b
+
+        return abs(math.degrees(
+            math.atan2(math.sin(delta), math.cos(delta))
+        ))
+
+    def verify_ground_truth(self, stage: str) -> bool:
+        """Compare published ground truth against Gazebo."""
+
+        gazebo_pose = self.get_gazebo_pose()
+
+        if gazebo_pose is None:
+            self.get_logger().error(
+                f'[FAIL] {stage} GT: Gazebo pose unavailable'
+            )
+            return False
+
+        # Wait for a new ROS ground-truth sample.
+        previous_pose = self.gt_pose_msg
+
+        if not self.wait_until(
+            lambda: (
+                self.gt_pose_msg is not None
+                and self.gt_pose_msg is not previous_pose
+            ),
+            f'{stage} GT fresh sample',
+            timeout_sec=5.0,
+        ):
+            return False
+
+        gz_position, gz_rpy = gazebo_pose
+
+        msg = self.gt_pose_msg
+
+        if msg.header.frame_id != 'world':
+            self.get_logger().error(
+                f'[FAIL] {stage} GT: expected world frame'
+            )
+            return False
+
+        p = msg.pose.position
+        q = msg.pose.orientation
+
+        ros_position = (p.x, p.y, p.z)
+        quaternion = (q.x, q.y, q.z, q.w)
+
+        if (
+            not np.all(np.isfinite(ros_position + quaternion))
+            or not np.isclose(np.linalg.norm(quaternion), 1.0, atol=1e-3)
+        ):
+            self.get_logger().error(
+                f'[FAIL] {stage} GT: invalid ROS pose'
+            )
+            return False
+
+        ros_rpy = tft.euler_from_quaternion(quaternion)
+
+        position_error = math.dist(gz_position, ros_position)
+
+        angular_errors = [
+            self.angular_error_deg(gz, ros)
+            for gz, ros in zip(gz_rpy, ros_rpy)
+        ]
+
+        checks = [
+            (
+                'position',
+                position_error * 1000,
+                self.gt_position_tolerance * 1000,
+                'mm',
+            ),
+            *[
+                (axis, error, self.gt_angle_tolerance, 'deg')
+                for axis, error in zip(
+                    ('roll', 'pitch', 'yaw'),
+                    angular_errors,
+                )
+            ],
+        ]
+
+        all_passed = True
+
+        for name, error, tolerance, unit in checks:
+            passed = error <= tolerance
+            status = 'PASS' if passed else 'FAIL'
+
+            log = (
+                self.get_logger().info
+                if passed else self.get_logger().error
+            )
+
+            log(
+                f'[{status}] {stage} GT {name} error: '
+                f'{error:.6f} {unit} '
+                f'(limit {tolerance:.2f} {unit})'
+            )
+
+            all_passed = all_passed and passed
+
+        return all_passed
 
     def pick_free_goal(
         self,
@@ -246,6 +407,9 @@ class BaseStackVerifier(Node):
             return 1
         self.get_logger().info('[PASS] Nav2 bt_navigator lifecycle state is ACTIVE')
 
+        if not self.verify_ground_truth('Initial'):
+            return 1
+
         if not self.wait_until(
             lambda: self.lookup_robot_in_map() is not None,
             'Robot pose available in map frame',
@@ -308,6 +472,9 @@ class BaseStackVerifier(Node):
         end_spin = time.monotonic() + 2.0
         while time.monotonic() < end_spin:
             rclpy.spin_once(self, timeout_sec=0.1)
+
+        if not self.verify_ground_truth('Final'):
+            return 1
 
         final_gt = (
             self.gt_pose_msg.pose.position.x,
