@@ -98,8 +98,11 @@ class BaseStackVerifier(Node):
 
     def lookup_robot_in_map(self) -> Optional[Tuple[float, float]]:
         try:
+            # tf = self.tf_buffer.lookup_transform(
+            #     'map', 'base_footprint', rclpy.time.Time(), timeout=Duration(seconds=0.1)
+            # )
             tf = self.tf_buffer.lookup_transform(
-                'map', 'base_footprint', rclpy.time.Time(), timeout=Duration(seconds=0.1)
+                'map', 'base_footprint', rclpy.time.Time()
             )
             return (tf.transform.translation.x, tf.transform.translation.y)
         except Exception:
@@ -243,10 +246,13 @@ class BaseStackVerifier(Node):
             return 1
         self.get_logger().info('[PASS] Nav2 bt_navigator lifecycle state is ACTIVE')
 
-        robot_xy = self.lookup_robot_in_map()
-        if robot_xy is None:
-            self.get_logger().error('[FAIL] Could not look up robot pose in map frame')
+        if not self.wait_until(
+            lambda: self.lookup_robot_in_map() is not None,
+            'Robot pose available in map frame',
+            timeout_sec=30.0,
+        ):
             return 1
+        robot_xy = self.lookup_robot_in_map()
 
         goal_xy = self.pick_free_goal(robot_xy)
         if goal_xy is None:
