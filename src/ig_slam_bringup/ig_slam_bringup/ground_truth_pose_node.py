@@ -9,6 +9,7 @@ Publishes:
 """
 
 import math
+import sys
 from typing import Optional, Tuple
 
 from geometry_msgs.msg import Pose, PoseStamped
@@ -16,9 +17,12 @@ from nav_msgs.msg import Odometry, Path
 import numpy as np
 import rclpy
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 from std_msgs.msg import Float64
 from tf2_msgs.msg import TFMessage
 import tf_transformations as tft
+
+from ig_slam_bringup.slam_pose_node import should_append_path_pose
 
 
 def _transform_to_matrix(
@@ -32,11 +36,34 @@ def _transform_to_matrix(
     )
 
 
+def accumulate_travel_distance(
+    last_xy: Optional[Tuple[float, float]],
+    x: float,
+    y: float,
+    min_step_m: float = 1e-4,
+    max_step_m: float = 2.0,
+) -> Tuple[Tuple[float, float], float]:
+    """Return updated anchor (x, y) and accepted travel increment, avoiding deadband drift."""
+    if last_xy is None:
+        return (x, y), 0.0
+    step = math.hypot(x - last_xy[0], y - last_xy[1])
+    if step >= max_step_m:
+        # Ignore spawn/teleport spikes by re-anchoring without adding distance.
+        return (x, y), 0.0
+    if step > min_step_m:
+        return (x, y), step
+    return last_xy, 0.0
+
+
 class GroundTruthPoseNode(Node):
     """Republishes Gazebo ground-truth robot pose, aligned path, and travel distance."""
 
     def __init__(self) -> None:
-        super().__init__('ground_truth_pose_node')
+        has_override = any(
+            arg == '--params-file' or 'use_sim_time' in arg for arg in sys.argv
+        )
+        overrides = None if has_override else [Parameter('use_sim_time', Parameter.Type.BOOL, True)]
+        super().__init__('ground_truth_pose_node', parameter_overrides=overrides)
 
         self.declare_parameter('robot_name', 'waffle_pi')
         self.declare_parameter('input_topic', '/gazebo/dynamic_poses')
@@ -44,6 +71,7 @@ class GroundTruthPoseNode(Node):
         self.declare_parameter('map_frame', 'map')
         self.declare_parameter('base_frame', 'base_footprint')
         self.declare_parameter('path_min_step_m', 0.05)
+        self.declare_parameter('path_min_yaw_rad', 0.1)
 
         self._robot_name = self.get_parameter('robot_name').get_parameter_value().string_value
         input_topic = self.get_parameter('input_topic').get_parameter_value().string_value
@@ -53,6 +81,9 @@ class GroundTruthPoseNode(Node):
         self._path_min_step = (
             self.get_parameter('path_min_step_m').get_parameter_value().double_value
         )
+        self._path_min_yaw = (
+            self.get_parameter('path_min_yaw_rad').get_parameter_value().double_value
+        )
 
         self._pose_pub = self.create_publisher(PoseStamped, '/ground_truth/pose', 10)
         self._odom_pub = self.create_publisher(Odometry, '/ground_truth/odom', 10)
@@ -61,7 +92,7 @@ class GroundTruthPoseNode(Node):
 
         self._map_from_world: Optional[np.ndarray] = None
         self._last_xy: Optional[Tuple[float, float]] = None
-        self._last_path_xy: Optional[Tuple[float, float]] = None
+        self._last_path_pose: Optional[Tuple[float, float, float]] = None
         self._distance_traveled = 0.0
 
         self._path = Path()
@@ -133,13 +164,9 @@ class GroundTruthPoseNode(Node):
         odom_msg.pose.pose = pose_msg.pose
         self._odom_pub.publish(odom_msg)
 
-        # Cumulative travel distance
-        if self._last_xy is not None:
-            step = math.hypot(tx - self._last_xy[0], ty - self._last_xy[1])
-            # Ignore tiny jitter or spawn teleport spikes
-            if 1e-4 < step < 2.0:
-                self._distance_traveled += step
-        self._last_xy = (tx, ty)
+        # Cumulative travel distance (only advance anchor when step exceeds jitter deadband)
+        self._last_xy, delta = accumulate_travel_distance(self._last_xy, tx, ty)
+        self._distance_traveled += delta
 
         dist_msg = Float64()
         dist_msg.data = self._distance_traveled
@@ -155,13 +182,17 @@ class GroundTruthPoseNode(Node):
             self._map_from_world, world_from_robot
         )
         rel_x, rel_y, rel_z = tft.translation_from_matrix(map_from_robot)
+        _, _, rel_yaw = tft.euler_from_matrix(map_from_robot)
 
-        if (
-            self._last_path_xy is None
-            or math.hypot(rel_x - self._last_path_xy[0], rel_y - self._last_path_xy[1])
-            >= self._path_min_step
+        if should_append_path_pose(
+            self._last_path_pose,
+            float(rel_x),
+            float(rel_y),
+            float(rel_yaw),
+            self._path_min_step,
+            self._path_min_yaw,
         ):
-            self._last_path_xy = (float(rel_x), float(rel_y))
+            self._last_path_pose = (float(rel_x), float(rel_y), float(rel_yaw))
             qx, qy, qz, qw = tft.quaternion_from_matrix(map_from_robot)
 
             rel_pose = PoseStamped()

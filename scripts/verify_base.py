@@ -24,12 +24,13 @@ from geometry_msgs.msg import PoseStamped
 from lifecycle_msgs.msg import State
 from lifecycle_msgs.srv import GetState
 from nav2_msgs.action import NavigateToPose
-from nav_msgs.msg import OccupancyGrid, Odometry
+from nav_msgs.msg import OccupancyGrid, Odometry, Path
 import numpy as np
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.duration import Duration
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import LaserScan
@@ -40,12 +41,17 @@ import tf_transformations as tft
 
 class BaseStackVerifier(Node):
     def __init__(self) -> None:
-        super().__init__('base_stack_verifier')
+        super().__init__(
+            'base_stack_verifier',
+            parameter_overrides=[Parameter('use_sim_time', Parameter.Type.BOOL, True)],
+        )
 
         self.clock_received = False
         self.scan_msg: Optional[LaserScan] = None
         self.odom_msg: Optional[Odometry] = None
         self.map_msg: Optional[OccupancyGrid] = None
+        self.slam_pose_msg: Optional[PoseStamped] = None
+        self.slam_path_msg: Optional[Path] = None
         self.gt_pose_msg: Optional[PoseStamped] = None
         self.gt_dist: Optional[float] = None
 
@@ -68,6 +74,8 @@ class BaseStackVerifier(Node):
         self.create_subscription(LaserScan, '/scan', self._on_scan, sensor_qos)
         self.create_subscription(Odometry, '/odom', self._on_odom, 10)
         self.create_subscription(OccupancyGrid, '/map', self._on_map, map_qos)
+        self.create_subscription(PoseStamped, '/slam/pose', self._on_slam_pose, 10)
+        self.create_subscription(Path, '/slam/path', self._on_slam_path, 10)
         self.create_subscription(PoseStamped, '/ground_truth/pose', self._on_gt_pose, 10)
         self.create_subscription(Float64, '/ground_truth/distance_traveled', self._on_gt_dist, 10)
 
@@ -88,6 +96,12 @@ class BaseStackVerifier(Node):
     def _on_map(self, msg: OccupancyGrid) -> None:
         self.map_msg = msg
 
+    def _on_slam_pose(self, msg: PoseStamped) -> None:
+        self.slam_pose_msg = msg
+
+    def _on_slam_path(self, msg: Path) -> None:
+        self.slam_path_msg = msg
+
     def _on_gt_pose(self, msg: PoseStamped) -> None:
         self.gt_pose_msg = msg
 
@@ -106,9 +120,6 @@ class BaseStackVerifier(Node):
 
     def lookup_robot_in_map(self) -> Optional[Tuple[float, float]]:
         try:
-            # tf = self.tf_buffer.lookup_transform(
-            #     'map', 'base_footprint', rclpy.time.Time(), timeout=Duration(seconds=0.1)
-            # )
             tf = self.tf_buffer.lookup_transform(
                 'map', 'base_footprint', rclpy.time.Time()
             )
@@ -366,6 +377,21 @@ class BaseStackVerifier(Node):
 
         if not self.wait_until(
             has_valid_map, '/map publishing free and occupied cells from slam_toolbox'
+        ):
+            return 1
+
+        def has_valid_slam_traj() -> bool:
+            if self.slam_pose_msg is None or self.slam_path_msg is None:
+                return False
+            stamp = self.slam_pose_msg.header.stamp
+            return (
+                self.slam_pose_msg.header.frame_id == 'map'
+                and (stamp.sec > 0 or stamp.nanosec > 0)
+                and len(self.slam_path_msg.poses) >= 1
+            )
+
+        if not self.wait_until(
+            has_valid_slam_traj, '/slam/pose and /slam/path active with sim timestamps'
         ):
             return 1
 

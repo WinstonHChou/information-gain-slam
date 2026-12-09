@@ -25,6 +25,7 @@ setup(
     entry_points={
         'console_scripts': [
             'ground_truth_pose_node = ig_slam_bringup.ground_truth_pose_node:main',
+            'slam_pose_node = ig_slam_bringup.slam_pose_node:main',
         ],
     },
 )

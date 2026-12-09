@@ -59,6 +59,19 @@ def generate_launch_description():
         ],
     )
 
+    slam_pose_node = TimerAction(
+        period=3.0,
+        actions=[
+            Node(
+                package='ig_slam_bringup',
+                executable='slam_pose_node',
+                name='slam_pose_node',
+                parameters=[{'use_sim_time': use_sim_time}],
+                output='screen',
+            )
+        ],
+    )
+
     nav2_launch = TimerAction(
         period=6.0,
         actions=[
@@ -151,6 +164,7 @@ def generate_launch_description():
         ),
         sim_launch,
         slam_launch,
+        slam_pose_node,
         nav2_launch,
         rviz_node,
     ])

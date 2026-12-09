@@ -12,10 +12,10 @@ docker compose -f "${REPO_ROOT}/docker-compose.yml" run --rm -T \
   dev \
   bash -c "
     set -euo pipefail
-    if [ ! -f /ws/install/setup.bash ]; then
-      colcon build --symlink-install
-      source /ws/install/setup.bash
-    fi
+    colcon build --symlink-install
+    set +u
+    source /ws/install/setup.bash
+    set -u
 
     echo \"=== Smoke test: TURTLEBOT3_MODEL=\${TURTLEBOT3_MODEL}, world=${WORLD} ===\"
     setsid ros2 launch ig_slam_bringup base.launch.py \
