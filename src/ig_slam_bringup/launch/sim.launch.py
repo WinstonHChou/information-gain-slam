@@ -16,6 +16,11 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
+from ig_slam_bringup.experiment_config import (
+    default_experiment_config_path,
+    load_experiment_config,
+)
+
 
 def _launch_setup(context, *args, **kwargs):
     pkg_bringup = get_package_share_directory('ig_slam_bringup')
@@ -25,7 +30,11 @@ def _launch_setup(context, *args, **kwargs):
     tb3_model = 'waffle_pi'
     os.environ['TURTLEBOT3_MODEL'] = tb3_model
 
-    world_arg = LaunchConfiguration('world').perform(context)
+    exp_cfg_path = LaunchConfiguration('experiment_config').perform(context)
+    exp_cfg = load_experiment_config(exp_cfg_path)
+    init_pose = exp_cfg.get('initial_pose', {})
+
+    world_arg = LaunchConfiguration('world').perform(context) or str(exp_cfg['world'])
     world_presets = {
         'house': os.path.join(pkg_bringup, 'worlds', 'turtlebot3_house.world'),
         'world': os.path.join(pkg_bringup, 'worlds', 'turtlebot3_world.world'),
@@ -34,9 +43,9 @@ def _launch_setup(context, *args, **kwargs):
 
     headless = LaunchConfiguration('headless')
     use_sim_time = LaunchConfiguration('use_sim_time')
-    x_pose = LaunchConfiguration('x_pose')
-    y_pose = LaunchConfiguration('y_pose')
-    yaw = LaunchConfiguration('yaw')
+    x_pose = LaunchConfiguration('x_pose').perform(context) or str(init_pose.get('x', -2.0))
+    y_pose = LaunchConfiguration('y_pose').perform(context) or str(init_pose.get('y', -0.5))
+    yaw = LaunchConfiguration('yaw').perform(context) or str(init_pose.get('yaw', 0.0))
 
     model_sdf_path = os.path.join(pkg_tb3_gz, 'models', 'turtlebot3_waffle_pi', 'model.sdf')
     bridge_config_path = os.path.join(pkg_bringup, 'config', 'bridge_waffle_pi.yaml')
@@ -141,9 +150,14 @@ def _launch_setup(context, *args, **kwargs):
 def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument(
+            'experiment_config',
+            default_value=default_experiment_config_path(),
+            description='Path to shared experiment YAML configuration.',
+        ),
+        DeclareLaunchArgument(
             'world',
-            default_value='house',
-            description='Simulation world preset ("house", "world") or absolute path to a .world file.',
+            default_value='',
+            description='Simulation world preset ("house", "world") or .world path; defaults to experiment_config.',
         ),
         DeclareLaunchArgument(
             'headless',
@@ -157,18 +171,18 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'x_pose',
-            default_value='-2.0',
-            description='Initial robot X position in Gazebo world frame.',
+            default_value='',
+            description='Initial robot X position in Gazebo world frame; defaults to experiment_config.',
         ),
         DeclareLaunchArgument(
             'y_pose',
-            default_value='-0.5',
-            description='Initial robot Y position in Gazebo world frame.',
+            default_value='',
+            description='Initial robot Y position in Gazebo world frame; defaults to experiment_config.',
         ),
         DeclareLaunchArgument(
             'yaw',
-            default_value='0.0',
-            description='Initial robot yaw orientation (radians) in Gazebo world frame.',
+            default_value='',
+            description='Initial robot yaw orientation (radians) in Gazebo world frame; defaults to experiment_config.',
         ),
         OpaqueFunction(function=_launch_setup),
     ])

@@ -1,0 +1,25 @@
+# Shared experimental parameters for Information Gain SLAM.
+#
+# Native SLAM and Nav2 parameters (including shared navigation speed limits)
+# remain in slam_toolbox_params.yaml and nav2_params.yaml so all policies run
+# under identical localization, costmap, and motion constraints.
+#
+# Randomness note: policy_seed seeds only the exploration policy's RNG
+# (e.g., random walk, random frontier, tie-breaking). Gazebo physics, LiDAR
+# noise, slam_toolbox, and Nav2 execution remain non-deterministic across runs.
+
+world: house
+
+initial_pose:
+  x: -2.0
+  y: -0.5
+  yaw: 0.0
+
+exploration:
+  # Placeholder validation policy; contributors will add random_walk, random_frontier, nearest_frontier, info_gain.
+  policy: temporary_goal
+  policy_seed: 42
+  experiment_duration_sec: 300.0
+  goal_timeout_sec: 45.0
+  blacklist_radius_m: 0.5
+  blacklist_expiration_sec: 120.0

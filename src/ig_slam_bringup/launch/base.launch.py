@@ -18,7 +18,9 @@ def generate_launch_description():
     default_rviz = os.path.join(pkg_bringup, 'rviz', 'ig_slam.rviz')
     default_slam_params = os.path.join(pkg_bringup, 'config', 'slam_toolbox_params.yaml')
     default_nav2_params = os.path.join(pkg_bringup, 'config', 'nav2_params.yaml')
+    default_experiment_config = os.path.join(pkg_bringup, 'config', 'experiment.yaml')
 
+    experiment_config = LaunchConfiguration('experiment_config')
     world = LaunchConfiguration('world')
     headless = LaunchConfiguration('headless')
     use_sim_time = LaunchConfiguration('use_sim_time')
@@ -35,6 +37,7 @@ def generate_launch_description():
     sim_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(launch_dir, 'sim.launch.py')),
         launch_arguments={
+            'experiment_config': experiment_config,
             'world': world,
             'headless': headless,
             'use_sim_time': use_sim_time,
@@ -103,9 +106,14 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument(
+            'experiment_config',
+            default_value=default_experiment_config,
+            description='Path to shared experiment YAML configuration.',
+        ),
+        DeclareLaunchArgument(
             'world',
-            default_value='house',
-            description='World preset ("house" or "world") or absolute path to a .world file.',
+            default_value='',
+            description='World preset ("house" or "world") or .world path; defaults to experiment_config.',
         ),
         DeclareLaunchArgument(
             'headless',
@@ -134,18 +142,18 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             'x_pose',
-            default_value='-2.0',
-            description='Initial robot X position in Gazebo world frame.',
+            default_value='',
+            description='Initial robot X position in Gazebo world frame; defaults to experiment_config.',
         ),
         DeclareLaunchArgument(
             'y_pose',
-            default_value='-0.5',
-            description='Initial robot Y position in Gazebo world frame.',
+            default_value='',
+            description='Initial robot Y position in Gazebo world frame; defaults to experiment_config.',
         ),
         DeclareLaunchArgument(
             'yaw',
-            default_value='0.0',
-            description='Initial robot yaw orientation (radians).',
+            default_value='',
+            description='Initial robot yaw orientation (radians); defaults to experiment_config.',
         ),
         DeclareLaunchArgument(
             'slam_params_file',
